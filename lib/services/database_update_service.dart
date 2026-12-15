@@ -367,7 +367,14 @@ class DatabaseUpdateService {
   /// blocking re-download on startup.
   Future<bool> isDatabaseUsable(AppDatabase db) async {
     try {
-      await db.customSelect('SELECT id FROM dpd_headwords LIMIT 1').get();
+      // A plain Drift select emits `SELECT *`, which hides a missing column.
+      // selectOnly names every column, as the real lookups do. Only the
+      // headword table is probed; a failure in another table is caught by the
+      // schema-error prompt at lookup time.
+      await (db.selectOnly(db.dpdHeadwords)
+            ..addColumns(db.dpdHeadwords.$columns)
+            ..limit(1))
+          .get();
       return true;
     } catch (_) {
       return false;

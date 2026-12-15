@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
@@ -53,15 +54,67 @@ class AppDatabase extends _$AppDatabase {
       if (details.versionNow != schemaVersion) {
         await customStatement('PRAGMA user_version = $schemaVersion');
       }
+      await repairMissingColumns();
     },
   );
+
+  /// Adds any column the app expects but the on-device DB lacks. This keeps an
+  /// app that is ahead of its DB (the update has not downloaded yet, for
+  /// example offline) working instead of crashing on the first lookup.
+  /// Added columns are empty. A column SQLite cannot add (NOT NULL with no
+  /// default) or a missing table is left alone; `isDatabaseUsable` then sends
+  /// the user to a re-download.
+  Future<void> repairMissingColumns() async {
+    final migrator = createMigrator();
+    for (final table in allTables) {
+      final info = await customSelect(
+        'PRAGMA table_info("${table.actualTableName}")',
+      ).get();
+      if (info.isEmpty) continue;
+      final existing = {for (final row in info) row.read<String>('name')};
+      for (final column in table.$columns) {
+        if (existing.contains(column.$name)) continue;
+        try {
+          await migrator.addColumn(table, column);
+        } catch (_) {}
+      }
+    }
+  }
 }
 
 LazyDatabase _openConnection() {
   return LazyDatabase(() async {
     final dbFile = await resolveDbPath();
-    return NativeDatabase.createInBackground(dbFile);
+    return NativeDatabase.createInBackground(
+      dbFile,
+    ).interceptWith(SchemaErrorInterceptor());
   });
+}
+
+final _schemaErrors = StreamController<void>.broadcast();
+
+/// Fires when a read fails because the on-device DB lacks a column or table
+/// the app expects, i.e. the DB is older than the app.
+Stream<void> get schemaErrors => _schemaErrors.stream;
+
+class SchemaErrorInterceptor extends QueryInterceptor {
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    try {
+      return await executor.runSelect(statement, args);
+    } catch (e) {
+      final message = e.toString();
+      if (message.contains('no such column') ||
+          message.contains('no such table')) {
+        _schemaErrors.add(null);
+      }
+      rethrow;
+    }
+  }
 }
 
 Future<File> resolveDbPath() async {

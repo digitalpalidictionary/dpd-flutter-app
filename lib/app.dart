@@ -373,6 +373,11 @@ class _DbGateState extends ConsumerState<_DbGate> {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
         await _showInitialDownloadPrompt();
+        // Tapping outside the dialog closes it without either button, which
+        // would leave the prompt flag set and bring the dialog back.
+        if (mounted) {
+          ref.read(dbUpdateProvider.notifier).dismissInitialDownloadPrompt();
+        }
         _downloadPromptVisible = false;
       });
     });
@@ -406,14 +411,21 @@ class _DbGateState extends ConsumerState<_DbGate> {
   }
 
   Future<void> _showInitialDownloadPrompt() async {
+    final outdated = ref.read(dbUpdateProvider).hasLocalDatabase;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Download dictionary data?'),
-          content: const Text(
-            'The DPD database is required before the app can open. '
-            'Download it when you are ready.',
+          title: Text(
+            outdated ? 'Update the database now' : 'Download dictionary data?',
+          ),
+          content: Text(
+            outdated
+                ? 'Your dictionary data is older than this version of the '
+                      'app, so some words cannot be shown. Update it now to '
+                      'fix this.'
+                : 'The DPD database is required before the app can open. '
+                      'Download it when you are ready.',
           ),
           actions: [
             TextButton(

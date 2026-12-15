@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/database.dart';
 import '../services/database_update_service.dart';
 import '../services/foreground_download_service.dart';
 import 'autocomplete_provider.dart';
@@ -101,9 +104,55 @@ class DbUpdateNotifier extends StateNotifier<DbUpdateState> {
   final Ref _ref;
   final DatabaseUpdateService _service;
 
+  late final StreamSubscription<void> _schemaErrorSub;
+  bool _schemaPromptStarted = false;
+  DateTime? _schemaFetchFailedAt;
+  static const _schemaFetchRetryDelay = Duration(seconds: 60);
+
   DbUpdateNotifier(this._ref)
     : _service = _ref.read(databaseUpdateServiceProvider),
-      super(const DbUpdateState());
+      super(const DbUpdateState()) {
+    _schemaErrorSub = schemaErrors.listen((_) => _promptAfterSchemaError());
+  }
+
+  @override
+  void dispose() {
+    _schemaErrorSub.cancel();
+    super.dispose();
+  }
+
+  /// A lookup failed on a missing table or column that the repair on open
+  /// could not fix, so the on-device DB is older than the app. Offer the
+  /// matching download once per session, so repeated failures do not nag.
+  Future<void> _promptAfterSchemaError() async {
+    if (_schemaPromptStarted || !state.hasLocalDatabase) return;
+    if (state.status != DbStatus.ready) return;
+    final failedAt = _schemaFetchFailedAt;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _schemaFetchRetryDelay) {
+      return;
+    }
+    _schemaPromptStarted = true;
+    ReleaseInfo? release;
+    try {
+      release = await _service.fetchLatestRelease().timeout(
+        const Duration(seconds: 30),
+      );
+    } catch (_) {
+      _schemaFetchFailedAt = DateTime.now();
+      _schemaPromptStarted = false;
+      return;
+    }
+    // A download can start while the release is being fetched.
+    if (release == null || !mounted || state.status != DbStatus.ready) {
+      _schemaPromptStarted = false;
+      return;
+    }
+    // The DB is already the newest release, so the failing query is an app
+    // bug and a download would not help.
+    if (release.tagName == _installedTag) return;
+    state = state.copyWith(releaseInfo: release, shouldPromptForDownload: true);
+  }
 
   String? get _installedTag =>
       _ref.read(sharedPreferencesProvider).getString(_installedTagKey);
@@ -276,6 +325,11 @@ class DbUpdateNotifier extends StateNotifier<DbUpdateState> {
         },
         reopenDb: () async {
           _ref.read(databaseProvider);
+          // The prompt after a schema error replaces a DB the indexes were
+          // already built from, as the background update does.
+          _ref.invalidate(searchIndexProvider);
+          _ref.invalidate(compoundFamilyKeysProvider);
+          _ref.invalidate(idiomKeysProvider);
         },
       );
 
@@ -421,6 +475,12 @@ class DbUpdateNotifier extends StateNotifier<DbUpdateState> {
   Future<void> startInitialDownload() async {
     final release = state.releaseInfo;
     if (release == null) return;
+    // An open prompt can outlive the ready state, and a second install would
+    // race the running one over the same temporary files.
+    if (state.status == DbStatus.downloading ||
+        state.status == DbStatus.extracting) {
+      return;
+    }
     await _initialDownload(release);
   }
 
