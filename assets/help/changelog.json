@@ -3,6 +3,10 @@
     {
       "title": "unreleased",
       "items": [
+        "fix: an old dictionary database no longer crashes lookups and now offers an update",
+        "fix: the Open in ePitaka link now opens the right sutta in the Saṃyutta and Aṅguttara",
+        "fix: settings help texts are now clearer and show palette names in italics",
+        "feat: sutta pages now have an Open in ePitaka link",
         "fix: abbreviation and help cards now show bold text, line breaks and links",
         "fix: info menu now stays on screen at large font sizes"
       ]
